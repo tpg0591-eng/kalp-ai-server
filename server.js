@@ -19,39 +19,27 @@ const SYSTEM_IDENTITY_PROMPT = `तुम्हारा नाम "${APP_NAME}"
 
 const GEMINI_MODELS = [
   "gemini-2.5-flash",
-  "gemini-2.0-flash",
-  "gemini-1.5-flash"
+  "gemini-2.0-flash"
 ];
 
 const GROQ_MODELS = [
   "llama-3.3-70b-versatile",
-  "llama-3.1-8b-instant",
-  "gemma2-9b-it"
+  "llama-3.1-8b-instant"
 ];
-
-const KLING_BASE_URL = String(
-  process.env.KLING_API_URL || "https://api.klingai.com"
-).replace(/\/+$/, "");
 
 app.get("/", (req, res) => {
   res.json({
     ok: true,
     status: "ok",
     app: APP_NAME,
-    creator: "Atul Kumar (Dhilawali, Kasganj)",
-    keysConfigured: {
-      gemini: Boolean(process.env.GEMINI_API_KEY),
-      groq: Boolean(process.env.GROQ_API_KEY),
-      kling: Boolean(process.env.KLING_API_KEY)
-    }
+    creator: "Atul Kumar (Dhilawali, Kasganj)"
   });
 });
 
 function getKey(name) {
   const map = {
     gemini: process.env.GEMINI_API_KEY,
-    groq: process.env.GROQ_API_KEY,
-    kling: process.env.KLING_API_KEY
+    groq: process.env.GROQ_API_KEY
   };
   return String(map[name] || "").trim();
 }
@@ -92,11 +80,7 @@ function checkIdentity(prompt) {
   return null;
 }
 
-async function callGemini(apiKey, prompt, extraInstruction = "") {
-  const instruction = extraInstruction
-    ? `${SYSTEM_IDENTITY_PROMPT}\n\n${extraInstruction}`
-    : SYSTEM_IDENTITY_PROMPT;
-
+async function callGemini(apiKey, prompt) {
   let lastErr = null;
   for (const model of GEMINI_MODELS) {
     try {
@@ -105,7 +89,7 @@ async function callGemini(apiKey, prompt, extraInstruction = "") {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: instruction }] },
+          systemInstruction: { parts: [{ text: SYSTEM_IDENTITY_PROMPT }] },
           contents: [{ parts: [{ text: prompt }] }]
         })
       });
@@ -156,103 +140,34 @@ async function callGroq(apiKey, prompt) {
   throw lastErr || new Error("Groq से जवाब नहीं मिल सका।");
 }
 
-async function callKlingMedia(apiKey, prompt, mode = "video") {
-  const endpoint =
-    mode === "photo"
-      ? `${KLING_BASE_URL}/v1/images/generations`
-      : `${KLING_BASE_URL}/v1/videos/text2video`;
-
-  const payload =
-    mode === "photo"
-      ? {
-          model_name: "kling-v1",
-          prompt: `3D anime style, high detail, ${prompt}`,
-          n: 1,
-          aspect_ratio: "16:9"
-        }
-      : {
-          model_name: "kling-v1",
-          prompt: `3D anime character motion scene, smooth camera, high quality, ${prompt}`,
-          duration: "5",
-          aspect_ratio: "16:9"
-        };
-
-  const r = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`
-    },
-    body: JSON.stringify(payload)
-  });
-
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    throw new Error(data.message || data.error?.message || `Kling API Error (${r.status})`);
-  }
-
-  const taskId = data.data?.task_id || data.task_id || "";
-  const mediaUrl =
-    data.data?.task_result?.videos?.[0]?.url ||
-    data.data?.task_result?.images?.[0]?.url ||
-    data.data?.url ||
-    "";
-
-  return {
-    taskId,
-    mediaUrl,
-    raw: data
-  };
-}
-
 app.post("/api/chat", async (req, res) => {
   try {
     const prompt = getPrompt(req.body);
-    if (!prompt) return res.status(400).json({ ok: false, error: "कृपया सवाल या बात लिखें।" });
+    if (!prompt) {
+      return res.status(400).json({ ok: false, error: "कृपया सवाल या बात लिखें।" });
+    }
 
     const idReply = checkIdentity(prompt);
-    if (idReply) return res.json({ ok: true, reply: idReply });
+    if (idReply) {
+      return res.json({ ok: true, reply: idReply });
+    }
 
     const service = String(req.body?.service || "gemini").toLowerCase();
     if (service === "groq") {
       const key = getKey("groq");
-      if (!key) return res.status(400).json({ ok: false, error: "GROQ_API_KEY सेट नहीं है।" });
+      if (!key) {
+        return res.status(400).json({ ok: false, error: "GROQ_API_KEY सेट नहीं है।" });
+      }
       const reply = await callGroq(key, prompt);
       return res.json({ ok: true, reply });
     }
 
     const key = getKey("gemini");
-    if (!key) return res.status(400).json({ ok: false, error: "GEMINI_API_KEY सेट नहीं है।" });
+    if (!key) {
+      return res.status(400).json({ ok: false, error: "GEMINI_API_KEY सेट नहीं है।" });
+    }
     const reply = await callGemini(key, prompt);
     return res.json({ ok: true, reply });
-  } catch (err) {
-    return res.status(500).json({ ok: false, error: err.message });
-  }
-});
-
-app.post("/api/kling", async (req, res) => {
-  try {
-    const prompt = getPrompt(req.body);
-    const mode = req.body?.mode === "photo" ? "photo" : "video";
-    if (!prompt) {
-      return res.status(400).json({ ok: false, error: "कृपया 3D सीन या फ़ोटो का विवरण लिखें।" });
-    }
-
-    const klingKey = getKey("kling");
-    if (!klingKey) {
-      return res.status(400).json({ ok: false, error: "KLING_API_KEY सर्वर पर सेट नहीं है।" });
-    }
-
-    const result = await callKlingMedia(klingKey, prompt, mode);
-    return res.json({
-      ok: true,
-      mode,
-      taskId: result.taskId,
-      mediaUrl: result.mediaUrl,
-      reply: result.mediaUrl
-        ? `तैयार मीडिया लिंक: ${result.mediaUrl}`
-        : `Kling टास्क शुरू हो गया है${result.taskId ? ` (Task ID: ${result.taskId})` : ""}।`
-    });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
