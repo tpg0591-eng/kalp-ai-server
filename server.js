@@ -23,11 +23,23 @@ function getApiKey(serviceName) {
     groq: process.env.GROQ_API_KEY,
     kling: process.env.KLING_API_KEY
   };
-  return (keyMap[serviceName] || "").trim();
+  return String(keyMap[serviceName] || "").trim();
+}
+
+function extractPrompt(body) {
+  if (!body || typeof body !== "object") return "";
+  return String(
+    body.prompt ??
+      body.message ??
+      body.text ??
+      body.query ??
+      body.input ??
+      ""
+  ).trim();
 }
 
 async function callGemini(apiKey, prompt) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -41,10 +53,13 @@ async function callGemini(apiKey, prompt) {
     throw new Error(data.error?.message || `Gemini API एरर (${response.status})`);
   }
 
-  return (
-    data.candidates?.[0]?.content?.parts?.[0]?.text ||
-    "Gemini से कोई टेक्स्ट जवाब नहीं मिला।"
-  );
+  const parts = data.candidates?.[0]?.content?.parts || [];
+  const text = parts
+    .map((p) => (typeof p?.text === "string" ? p.text : ""))
+    .join("")
+    .trim();
+
+  return text || "Gemini से कोई टेक्स्ट जवाब नहीं मिला।";
 }
 
 async function callGroq(apiKey, prompt) {
@@ -65,13 +80,14 @@ async function callGroq(apiKey, prompt) {
     throw new Error(data.error?.message || `Groq API एरर (${response.status})`);
   }
 
-  return data.choices?.[0]?.message?.content || "Groq से कोई टेक्स्ट जवाब नहीं मिला।";
+  const text = String(data.choices?.[0]?.message?.content || "").trim();
+  return text || "Groq से कोई टेक्स्ट जवाब नहीं मिला।";
 }
 
 async function handleRequest(serviceName, req, res) {
   try {
     const normalizedService = String(serviceName || "gemini").toLowerCase().trim();
-    const prompt = String(req.body?.prompt || "").trim();
+    const prompt = extractPrompt(req.body);
 
     if (!["gemini", "groq", "kling"].includes(normalizedService)) {
       return res.status(400).json({
@@ -105,11 +121,10 @@ async function handleRequest(serviceName, req, res) {
       return res.json({ ok: true, service: "groq", reply });
     }
 
-    // Kling AI के लिए तैयार प्रॉम्प्ट / स्टेटस रिस्पॉन्स
     return res.json({
       ok: true,
       service: "kling",
-      reply: `Kling AI की सुरक्षित रूप से जुड़ गई है। तैयार वीडियो प्रॉम्प्ट:\n"${prompt}"`
+      reply: `Kling AI की सेवा सुरक्षित रूप से जुड़ गई है। तैयार वीडियो प्रॉम्प्ट:\n"${prompt}"`
     });
   } catch (err) {
     console.error("KALP AI Server Error:", err);
