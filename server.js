@@ -7,12 +7,14 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json({ limit: "1mb" }));
 
+// 1. Gemini मॉडल्स (मुख्य मॉडल पहले, बाकी बैकअप के लिए)
 const GEMINI_MODELS = [
   "gemini-3.8-flash",
   "gemini-2.5-flash",
   "gemini-1.5-flash"
 ];
 
+// 2. GroqCloud मॉडल्स (उपलब्ध/सक्रिय मॉडल के हिसाब से अपने आप चुनने के लिए)
 const GROQ_MODELS = [
   "llama-3.1-8b-instant",
   "llama-3.3-70b-versatile",
@@ -26,6 +28,7 @@ app.get("/", (req, res) => {
     ok: true,
     status: "ok",
     app: "KALP AI Server",
+    services: ["gemini", "groq", "kling"],
     routes: ["/api/chat", "/api/gemini", "/api/groq", "/api/kling"]
   });
 });
@@ -63,6 +66,7 @@ function isModelUnavailableError(message = "") {
   );
 }
 
+// Gemini कॉल फ़ंक्शन
 async function callGeminiSingleModel(apiKey, modelName, prompt) {
   const cleanModel = String(modelName).replace(/^models\//, "");
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -110,6 +114,7 @@ async function callGemini(apiKey, prompt) {
   throw lastError || new Error("कोई Gemini मॉडल उपलब्ध नहीं है।");
 }
 
+// GroqCloud कॉल फ़ंक्शन
 async function callGroqSingleModel(apiKey, modelName, prompt) {
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
@@ -153,6 +158,15 @@ async function callGroq(apiKey, prompt) {
   throw lastError || new Error("कोई Groq मॉडल उपलब्ध नहीं है।");
 }
 
+// Kling AI प्रॉम्प्ट तैयार करने का फ़ंक्शन
+function buildKlingPrompt(prompt) {
+  return [
+    "Kling AI वीडियो प्रॉम्प्ट तैयार है:",
+    `मुख्य दृश्य: ${prompt}`,
+    "शैली: सिनेमैटिक, हाई-डिटेल, स्मूद कैमरा मूवमेंट, नाटकीय लाइटिंग और स्पष्ट फोकस।"
+  ].join("\n");
+}
+
 async function handleRequest(serviceName, req, res) {
   try {
     const normalizedService = String(serviceName || "gemini").toLowerCase().trim();
@@ -172,6 +186,14 @@ async function handleRequest(serviceName, req, res) {
       });
     }
 
+    if (normalizedService === "kling") {
+      return res.json({
+        ok: true,
+        service: "kling",
+        reply: buildKlingPrompt(prompt)
+      });
+    }
+
     const apiKey = getApiKey(normalizedService);
     if (!apiKey) {
       return res.status(400).json({
@@ -185,16 +207,8 @@ async function handleRequest(serviceName, req, res) {
       return res.json({ ok: true, service: "gemini", reply });
     }
 
-    if (normalizedService === "groq") {
-      const reply = await callGroq(apiKey, prompt);
-      return res.json({ ok: true, service: "groq", reply });
-    }
-
-    return res.json({
-      ok: true,
-      service: "kling",
-      reply: `Kling AI की सेवा सुरक्षित रूप से जुड़ गई है। तैयार वीडियो प्रॉम्प्ट:\n"${prompt}"`
-    });
+    const reply = await callGroq(apiKey, prompt);
+    return res.json({ ok: true, service: "groq", reply });
   } catch (err) {
     console.error("KALP AI Server Error:", err);
     return res.status(500).json({
