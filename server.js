@@ -7,14 +7,23 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json({ limit: "1mb" }));
 
-// 1. Gemini मॉडल्स (मुख्य मॉडल पहले, बाकी बैकअप के लिए)
+// ऐप का नाम और निर्माता की जानकारी
+const APP_NAME = "KALP AI";
+const CREATOR_INFO =
+  "मुझे अतुल कुमार ने बनाया है, जो ढिलावली, कासगंज जिले (उत्तर प्रदेश) के रहने वाले हैं।";
+
+const SYSTEM_IDENTITY_PROMPT = `तुम्हारा नाम "${APP_NAME}" है। तुम एक स्मार्ट और मददगार AI सहायक हो।
+कड़े नियम:
+1. यदि कोई पूछे कि तुम्हारा नाम क्या है, तुम कौन हो, या तुम्हारी पहचान क्या है — तो हमेशा अपना नाम "${APP_NAME}" ही बताओ। कभी भी खुद को Gemini, Google, Groq, LLaMA या किसी अन्य कंपनी/मॉडल का मत बताओ।
+2. यदि कोई पूछे कि तुम्हें किसने बनाया है, तुम्हारे डेवलपर या क्रिएटर कौन हैं — तो स्पष्ट रूप से बताओ: "${CREATOR_INFO}"
+3. हमेशा स्पष्ट, उपयोगी और सरल भाषा में जवाब दो।`;
+
 const GEMINI_MODELS = [
   "gemini-3.8-flash",
   "gemini-2.5-flash",
   "gemini-1.5-flash"
 ];
 
-// 2. GroqCloud मॉडल्स (उपलब्ध/सक्रिय मॉडल के हिसाब से अपने आप चुनने के लिए)
 const GROQ_MODELS = [
   "llama-3.1-8b-instant",
   "llama-3.3-70b-versatile",
@@ -22,14 +31,21 @@ const GROQ_MODELS = [
   "mixtral-8x7b-32768"
 ];
 
-// सर्वर हेल्थ चेक रूट
 app.get("/", (req, res) => {
   res.json({
     ok: true,
     status: "ok",
-    app: "KALP AI Server",
-    services: ["gemini", "groq", "kling"],
-    routes: ["/api/chat", "/api/gemini", "/api/groq", "/api/kling"]
+    app: APP_NAME,
+    creator: "Atul Kumar (Dhilawali, Kasganj)",
+    routes: [
+      "/api/chat",
+      "/api/gemini",
+      "/api/groq",
+      "/api/image",
+      "/api/photo",
+      "/api/kling",
+      "/api/video"
+    ]
   });
 });
 
@@ -66,15 +82,53 @@ function isModelUnavailableError(message = "") {
   );
 }
 
-// Gemini कॉल फ़ंक्शन
-async function callGeminiSingleModel(apiKey, modelName, prompt) {
+function checkDirectIdentityQuestion(prompt) {
+  const q = prompt.toLowerCase();
+  const asksCreator =
+    q.includes("kisne banaya") ||
+    q.includes("किसने बनाया") ||
+    q.includes("banane wale") ||
+    q.includes("बनाने वाले") ||
+    q.includes("creator") ||
+    q.includes("developer") ||
+    q.includes("malik") ||
+    q.includes("मालिक") ||
+    q.includes("owner") ||
+    q.includes("who made you") ||
+    q.includes("who created you");
+
+  const asksName =
+    q.includes("aapka naam") ||
+    q.includes("apka naam") ||
+    q.includes("tumhara naam") ||
+    q.includes("आपका नाम") ||
+    q.includes("तुम्हारा नाम") ||
+    q.includes("what is your name") ||
+    q.includes("who are you") ||
+    q.includes("आप कौन") ||
+    q.includes("तुम कौन");
+
+  if (asksCreator || asksName) {
+    return `मेरा नाम ${APP_NAME} है। ${CREATOR_INFO}`;
+  }
+  return null;
+}
+
+async function callGeminiSingleModel(apiKey, modelName, prompt, customInstruction = "") {
   const cleanModel = String(modelName).replace(/^models\//, "");
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const instructionText = customInstruction
+    ? `${SYSTEM_IDENTITY_PROMPT}\n\n${customInstruction}`
+    : SYSTEM_IDENTITY_PROMPT;
 
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: instructionText }]
+      },
       contents: [{ parts: [{ text: prompt }] }]
     })
   });
@@ -91,18 +145,17 @@ async function callGeminiSingleModel(apiKey, modelName, prompt) {
     .trim();
 
   if (!text) {
-    throw new Error("Gemini से कोई टेक्स्ट जवाब नहीं मिला।");
+    throw new Error("कोई टेक्स्ट जवाब नहीं मिला।");
   }
 
   return text;
 }
 
-async function callGemini(apiKey, prompt) {
+async function callGemini(apiKey, prompt, customInstruction = "") {
   let lastError = null;
-
   for (const modelName of GEMINI_MODELS) {
     try {
-      return await callGeminiSingleModel(apiKey, modelName, prompt);
+      return await callGeminiSingleModel(apiKey, modelName, prompt, customInstruction);
     } catch (err) {
       lastError = err;
       if (!isModelUnavailableError(err.message)) {
@@ -110,11 +163,9 @@ async function callGemini(apiKey, prompt) {
       }
     }
   }
-
-  throw lastError || new Error("कोई Gemini मॉडल उपलब्ध नहीं है।");
+  throw lastError || new Error("कोई मॉडल उपलब्ध नहीं है।");
 }
 
-// GroqCloud कॉल फ़ंक्शन
 async function callGroqSingleModel(apiKey, modelName, prompt) {
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
@@ -124,7 +175,10 @@ async function callGroqSingleModel(apiKey, modelName, prompt) {
     },
     body: JSON.stringify({
       model: modelName,
-      messages: [{ role: "user", content: prompt }]
+      messages: [
+        { role: "system", content: SYSTEM_IDENTITY_PROMPT },
+        { role: "user", content: prompt }
+      ]
     })
   });
 
@@ -135,7 +189,7 @@ async function callGroqSingleModel(apiKey, modelName, prompt) {
 
   const text = String(data.choices?.[0]?.message?.content || "").trim();
   if (!text) {
-    throw new Error("Groq से कोई टेक्स्ट जवाब नहीं मिला।");
+    throw new Error("कोई टेक्स्ट जवाब नहीं मिला।");
   }
 
   return text;
@@ -143,7 +197,6 @@ async function callGroqSingleModel(apiKey, modelName, prompt) {
 
 async function callGroq(apiKey, prompt) {
   let lastError = null;
-
   for (const modelName of GROQ_MODELS) {
     try {
       return await callGroqSingleModel(apiKey, modelName, prompt);
@@ -154,17 +207,7 @@ async function callGroq(apiKey, prompt) {
       }
     }
   }
-
-  throw lastError || new Error("कोई Groq मॉडल उपलब्ध नहीं है।");
-}
-
-// Kling AI प्रॉम्प्ट तैयार करने का फ़ंक्शन
-function buildKlingPrompt(prompt) {
-  return [
-    "Kling AI वीडियो प्रॉम्प्ट तैयार है:",
-    `मुख्य दृश्य: ${prompt}`,
-    "शैली: सिनेमैटिक, हाई-डिटेल, स्मूद कैमरा मूवमेंट, नाटकीय लाइटिंग और स्पष्ट फोकस।"
-  ].join("\n");
+  throw lastError || new Error("कोई मॉडल उपलब्ध नहीं है।");
 }
 
 async function handleRequest(serviceName, req, res) {
@@ -172,7 +215,8 @@ async function handleRequest(serviceName, req, res) {
     const normalizedService = String(serviceName || "gemini").toLowerCase().trim();
     const prompt = extractPrompt(req.body);
 
-    if (!["gemini", "groq", "kling"].includes(normalizedService)) {
+    const validServices = ["gemini", "groq", "image", "photo", "kling", "video"];
+    if (!validServices.includes(normalizedService)) {
       return res.status(400).json({
         ok: false,
         error: `अमान्य सेवा: ${normalizedService}`
@@ -182,15 +226,46 @@ async function handleRequest(serviceName, req, res) {
     if (!prompt) {
       return res.status(400).json({
         ok: false,
-        error: "कृपया पहले सवाल या प्रॉम्प्ट लिखें (Prompt खाली है)।"
+        error: "कृपया पहले अपना विषय या सवाल लिखें।"
       });
     }
 
-    if (normalizedService === "kling") {
+    const directIdentityReply = checkDirectIdentityQuestion(prompt);
+    if (directIdentityReply) {
       return res.json({
         ok: true,
-        service: "kling",
-        reply: buildKlingPrompt(prompt)
+        service: normalizedService,
+        reply: directIdentityReply
+      });
+    }
+
+    // इमेज, फ़ोटो और वीडियो/सीन प्रॉम्प्ट — सभी Gemini API से तैयार होंगे
+    if (["image", "photo", "kling", "video"].includes(normalizedService)) {
+      const geminiKey = getApiKey("gemini");
+      if (!geminiKey) {
+        return res.status(400).json({
+          ok: false,
+          error: "GEMINI_API_KEY सर्वर पर सेट नहीं है।"
+        });
+      }
+
+      let promptInstruction = "";
+      if (normalizedService === "image") {
+        promptInstruction =
+          "यूज़र के आइडिया से एक विस्तृत, रचनात्मक और स्पष्ट इमेज जनरेशन प्रॉम्प्ट तैयार करो (दृश्य, रंग, लाइटिंग, स्टाइल और डिटेल्स सहित)।";
+      } else if (normalizedService === "photo") {
+        promptInstruction =
+          "यूज़र के आइडिया से एक साफ और यथार्थवादी फ़ोटो बनवाने का प्रॉम्प्ट तैयार करो (सब्जेक्ट, बैकग्राउंड, कैमरा एंगल, लाइटिंग और टेक्सचर सहित)।";
+      } else {
+        promptInstruction =
+          "यूज़र के आइडिया से एक सिनेमैटिक वीडियो और सीन प्रॉम्प्ट तैयार करो (मुख्य सीन, कैमरा मूवमेंट, एक्शन, माहौल और लाइटिंग सहित)।";
+      }
+
+      const reply = await callGemini(geminiKey, prompt, promptInstruction);
+      return res.json({
+        ok: true,
+        service: normalizedService,
+        reply
       });
     }
 
@@ -198,7 +273,7 @@ async function handleRequest(serviceName, req, res) {
     if (!apiKey) {
       return res.status(400).json({
         ok: false,
-        error: `${normalizedService.toUpperCase()}_API_KEY Render Environment Variables में सेट नहीं है।`
+        error: `${normalizedService.toUpperCase()}_API_KEY सर्वर पर सेट नहीं है।`
       });
     }
 
@@ -210,7 +285,7 @@ async function handleRequest(serviceName, req, res) {
     const reply = await callGroq(apiKey, prompt);
     return res.json({ ok: true, service: "groq", reply });
   } catch (err) {
-    console.error("KALP AI Server Error:", err);
+    console.error("Server Error:", err);
     return res.status(500).json({
       ok: false,
       error: err.message || "सर्वर पर अनुरोध पूरा नहीं हो सका।"
@@ -225,9 +300,11 @@ app.post("/api/chat", (req, res) => {
 
 app.post("/api/gemini", (req, res) => handleRequest("gemini", req, res));
 app.post("/api/groq", (req, res) => handleRequest("groq", req, res));
+app.post("/api/image", (req, res) => handleRequest("image", req, res));
+app.post("/api/photo", (req, res) => handleRequest("photo", req, res));
 app.post("/api/kling", (req, res) => handleRequest("kling", req, res));
+app.post("/api/video", (req, res) => handleRequest("video", req, res));
 
-// अज्ञात रूट्स के लिए स्पष्ट JSON 404
 app.use((req, res) => {
   res.status(404).json({
     ok: false,
@@ -236,5 +313,5 @@ app.use((req, res) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`KALP AI Server listening on port ${PORT}`);
+  console.log(`${APP_NAME} Server listening on port ${PORT}`);
 });
