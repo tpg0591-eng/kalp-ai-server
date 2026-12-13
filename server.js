@@ -7,6 +7,19 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json({ limit: "1mb" }));
 
+const GEMINI_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-2.5-flash",
+  "gemini-1.5-flash"
+];
+
+const GROQ_MODELS = [
+  "llama-3.1-8b-instant",
+  "llama-3.3-70b-versatile",
+  "gemma2-9b-it",
+  "mixtral-8x7b-32768"
+];
+
 // सर्वर हेल्थ चेक रूट
 app.get("/", (req, res) => {
   res.json({
@@ -38,8 +51,22 @@ function extractPrompt(body) {
   ).trim();
 }
 
-async function callGemini(apiKey, prompt) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+function isModelUnavailableError(message = "") {
+  const msg = String(message).toLowerCase();
+  return (
+    msg.includes("does not exist") ||
+    msg.includes("no longer available") ||
+    msg.includes("not found") ||
+    msg.includes("do not have access") ||
+    msg.includes("decommissioned") ||
+    msg.includes("model_not_found")
+  );
+}
+
+async function callGeminiSingleModel(apiKey, modelName, prompt) {
+  const cleanModel = String(modelName).replace(/^models\//, "");
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -59,10 +86,31 @@ async function callGemini(apiKey, prompt) {
     .join("")
     .trim();
 
-  return text || "Gemini से कोई टेक्स्ट जवाब नहीं मिला।";
+  if (!text) {
+    throw new Error("Gemini से कोई टेक्स्ट जवाब नहीं मिला।");
+  }
+
+  return text;
 }
 
-async function callGroq(apiKey, prompt) {
+async function callGemini(apiKey, prompt) {
+  let lastError = null;
+
+  for (const modelName of GEMINI_MODELS) {
+    try {
+      return await callGeminiSingleModel(apiKey, modelName, prompt);
+    } catch (err) {
+      lastError = err;
+      if (!isModelUnavailableError(err.message)) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastError || new Error("कोई Gemini मॉडल उपलब्ध नहीं है।");
+}
+
+async function callGroqSingleModel(apiKey, modelName, prompt) {
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -70,7 +118,7 @@ async function callGroq(apiKey, prompt) {
       Authorization: `Bearer ${apiKey}`
     },
     body: JSON.stringify({
-      model: "llama-3.3-70b-versatile",
+      model: modelName,
       messages: [{ role: "user", content: prompt }]
     })
   });
@@ -81,7 +129,28 @@ async function callGroq(apiKey, prompt) {
   }
 
   const text = String(data.choices?.[0]?.message?.content || "").trim();
-  return text || "Groq से कोई टेक्स्ट जवाब नहीं मिला।";
+  if (!text) {
+    throw new Error("Groq से कोई टेक्स्ट जवाब नहीं मिला।");
+  }
+
+  return text;
+}
+
+async function callGroq(apiKey, prompt) {
+  let lastError = null;
+
+  for (const modelName of GROQ_MODELS) {
+    try {
+      return await callGroqSingleModel(apiKey, modelName, prompt);
+    } catch (err) {
+      lastError = err;
+      if (!isModelUnavailableError(err.message)) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastError || new Error("कोई Groq मॉडल उपलब्ध नहीं है।");
 }
 
 async function handleRequest(serviceName, req, res) {
