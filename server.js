@@ -217,3 +217,43 @@ app.use((req, res) => {
 app.listen(PORT, () => {
   console.log(`${APP_NAME} running on port ${PORT}`);
 });
+async function callGroq(apiKey, prompt) {
+  const available = await listAvailableGroqModels(apiKey);
+  const chatCapable = available.filter(
+    (id) => !/whisper|distil-whisper|playai|guard|embedding/i.test(id)
+  );
+  const candidates = Array.from(
+    new Set([...chatCapable, ...PREFERRED_GROQ_MODELS])
+  );
+
+  let lastErr = null;
+  for (const model of candidates) {
+    try {
+      const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: SYSTEM_IDENTITY_PROMPT },
+            { role: "user", content: prompt }
+          ]
+        })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        throw new Error(data.error?.message || `Groq Error (${r.status})`);
+      }
+
+      const out = String(data.choices?.[0]?.message?.content || "").trim();
+      if (!out) throw new Error("खाली जवाब मिला।");
+      return out;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error("Groq से जवाब नहीं मिल सका।");
+  }
