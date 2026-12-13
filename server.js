@@ -17,14 +17,17 @@ const SYSTEM_IDENTITY_PROMPT = `तुम्हारा नाम "${APP_NAME}"
 2. यदि कोई पूछे कि तुम्हें किसने बनाया है, तुम्हारे डेवलपर या क्रिएटर कौन हैं — तो स्पष्ट रूप से बताओ: "${CREATOR_INFO}"
 3. हमेशा स्पष्ट, उपयोगी और सरल भाषा में जवाब दो।`;
 
-const GEMINI_MODELS = [
+const PREFERRED_GEMINI_MODELS = [
+  "gemini-3.8-flash",
   "gemini-2.5-flash",
+  "gemini-2.5-pro",
   "gemini-2.0-flash"
 ];
 
-const GROQ_MODELS = [
+const PREFERRED_GROQ_MODELS = [
   "llama-3.3-70b-versatile",
-  "llama-3.1-8b-instant"
+  "llama-3.1-8b-instant",
+  "gemma2-9b-it"
 ];
 
 app.get("/", (req, res) => {
@@ -80,9 +83,40 @@ function checkIdentity(prompt) {
   return null;
 }
 
+async function listAvailableGeminiModels(apiKey) {
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+    const r = await fetch(url);
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !Array.isArray(data.models)) return [];
+    return data.models
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+      .map((m) => String(m.name || "").replace(/^models\//, ""))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+async function listAvailableGroqModels(apiKey) {
+  try {
+    const r = await fetch("https://api.groq.com/openai/v1/models", {
+      headers: { Authorization: `Bearer ${apiKey}` }
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !Array.isArray(data.data)) return [];
+    return data.data.map((m) => String(m.id || "")).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 async function callGemini(apiKey, prompt) {
+  const available = await listAvailableGeminiModels(apiKey);
+  const candidates = Array.from(new Set([...PREFERRED_GEMINI_MODELS, ...available]));
+
   let lastErr = null;
-  for (const model of GEMINI_MODELS) {
+  for (const model of candidates) {
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const r = await fetch(url, {
@@ -110,8 +144,11 @@ async function callGemini(apiKey, prompt) {
 }
 
 async function callGroq(apiKey, prompt) {
+  const available = await listAvailableGroqModels(apiKey);
+  const candidates = Array.from(new Set([...PREFERRED_GROQ_MODELS, ...available]));
+
   let lastErr = null;
-  for (const model of GROQ_MODELS) {
+  for (const model of candidates) {
     try {
       const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
